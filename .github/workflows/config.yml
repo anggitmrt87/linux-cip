@@ -7,6 +7,11 @@ on:
         description: 'Tag yang akan di-mirror (contoh: v4.19.325-cip137)'
         required: true
         type: string
+      depth:
+        description: 'Depth fetch (0 = full history, 1 = shallow)'
+        required: false
+        type: number
+        default: 0
 
 permissions:
   contents: write
@@ -16,33 +21,183 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Mirror specific tag
+      - name: 🚀 Mirror Linux CIP Tag
         env:
           SOURCE_URL: https://kernel.googlesource.com/pub/scm/linux/kernel/git/cip/linux-cip
           TAG: ${{ inputs.tag }}
+          DEPTH: ${{ inputs.depth }}
           DESTINATION_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          REPO_NAME: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
 
-          # Validasi input tag tidak kosong
+          # ─── Warna ANSI ────────────────────────────────────────────────
+          C_RESET='\033[0m'
+          C_BOLD='\033[1m'
+          C_DIM='\033[2m'
+          C_RED='\033[0;31m'
+          C_GREEN='\033[0;32m'
+          C_YELLOW='\033[0;33m'
+          C_BLUE='\033[0;34m'
+          C_MAGENTA='\033[0;35m'
+          C_CYAN='\033[0;36m'
+          C_WHITE='\033[1;37m'
+          BG_BLUE='\033[44m'
+          BG_GREEN='\033[42m'
+          BG_RED='\033[41m'
+
+          # ─── Helper ────────────────────────────────────────────────────
+          ts()      { date -u '+%Y-%m-%d %H:%M:%S UTC'; }
+          sep()     { printf "${C_DIM}%s${C_RESET}\n" "──────────────────────────────────────────────────────────────"; }
+          line()    { printf "${C_CYAN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "$1" "$2"; }
+
+          log_info()  { printf "${C_BLUE}[INFO]${C_RESET}  ${C_DIM}%s${C_RESET}  %s\n" "$(ts)" "$1"; }
+          log_ok()    { printf "${C_GREEN}[ OK ]${C_RESET}  ${C_DIM}%s${C_RESET}  ${C_GREEN}%s${C_RESET}\n" "$(ts)" "$1"; }
+          log_warn()  { printf "${C_YELLOW}[WARN]${C_RESET}  ${C_DIM}%s${C_RESET}  ${C_YELLOW}%s${C_RESET}\n" "$(ts)" "$1"; }
+          log_err()   { printf "${C_RED}[FAIL]${C_RESET}  ${C_DIM}%s${C_RESET}  ${C_RED}%s${C_RESET}\n" "$(ts)" "$1"; }
+
+          step_banner() {
+            local num="$1" total="$2" title="$3"
+            echo ""
+            printf "${BG_BLUE}${C_WHITE}${C_BOLD} STEP %s/%s ${C_RESET} ${C_BOLD}${C_CYAN}%s${C_RESET}\n" "$num" "$total" "$title"
+            sep
+          }
+
+          # ─── Validasi input ────────────────────────────────────────────
           if [ -z "${TAG}" ]; then
-            echo "ERROR: Tag tidak boleh kosong"
+            log_err "Input 'tag' kosong. Tidak ada yang di-mirror."
             exit 1
           fi
 
-          echo "Mirroring tag: ${TAG}"
+          # ─── Banner pembuka ────────────────────────────────────────────
+          echo ""
+          printf "${C_MAGENTA}${C_BOLD}"
+          cat <<'EOF'
+           ╔═══════════════════════════════════════════════════════════╗
+           ║                                                           ║
+           ║   ██╗     ██╗███╗   ██╗██╗   ██╗██╗  ██╗    ██████╗██╗██████╗ 
+           ║   ██║     ██║████╗  ██║██║   ██║╚██╗██╔╝   ██╔════╝██║██╔══██╗
+           ║   ██║     ██║██╔██╗ ██║██║   ██║ ╚███╔╝    ██║     ██║██████╔╝
+           ║   ██║     ██║██║╚██╗██║██║   ██║ ██╔██╗    ██║     ██║██╔═══╝ 
+           ║   ███████╗██║██║ ╚████║╚██████╔╝██╔╝ ██╗   ╚██████╗██║██║     
+           ║   ╚══════╝╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝    ╚═════╝╚═╝╚═╝     
+           ║                                                           ║
+           ║        ░  M I R R O R   T A G   M I R R O R  ░             ║
+           ║                                                           ║
+           ╚═══════════════════════════════════════════════════════════╝
+          EOF
+          printf "${C_RESET}\n"
 
-          # 1. Buat bare repo sebagai tempat penampungan sementara
-          git init --bare mirror.git
+          # ─── Ringkasan konfigurasi ─────────────────────────────────────
+          printf "${C_BOLD}${C_CYAN}╭─ Konfigurasi ─────────────────────────────────────────────╮${C_RESET}\n"
+          line "Tag"          "${TAG}"
+          line "Depth"        "${DEPTH} (0 = full history)"
+          line "Source"       "${SOURCE_URL}"
+          line "Destination"  "${REPO_NAME}"
+          line "Run URL"      "${RUN_URL}"
+          printf "${C_BOLD}${C_CYAN}╰───────────────────────────────────────────────────────────╯${C_RESET}\n"
+
+          # ─── STEP 1: Init bare repo ────────────────────────────────────
+          step_banner 1 4 "Inisialisasi bare repository"
+          log_info "Membuat workspace mirror.git ..."
+          git init --bare mirror.git >/dev/null 2>&1
           cd mirror.git
-
-          # 2. Tambahkan remote sumber
           git remote add source "$SOURCE_URL"
+          log_ok "Bare repo siap. Remote 'source' ditambahkan."
 
-          # 3. Fetch hanya tag yang diminta (beserta commit history-nya)
-          git fetch source "refs/tags/${TAG}:refs/tags/${TAG}" --no-tags
+          # ─── STEP 2: Fetch tag dari sumber ─────────────────────────────
+          step_banner 2 4 "Fetch tag dari kernel.googlesource.com"
+          log_info "Tag       : ${TAG}"
+          if [ "${DEPTH}" -gt 0 ]; then
+            log_warn "Mode SHALLOW aktif (depth=${DEPTH}). Riwayat commit lama tidak diambil."
+            FETCH_ARGS=(--no-tags --progress "--depth=${DEPTH}")
+          else
+            log_info "Mode FULL history. Ini bisa memakan waktu lama & beberapa GB disk."
+            FETCH_ARGS=(--no-tags --progress)
+          fi
 
-          # 4. Push tag tersebut ke repo tujuan
-          git push "$DESTINATION_URL" "refs/tags/${TAG}:refs/tags/${TAG}" --force
+          log_info "Menghubungi sumber ..."
+          FETCH_START=$(date +%s)
 
-          echo "Berhasil mirror tag: ${TAG}"
+          # Jalankan fetch, log progress ke file, tampilkan tail berkala
+          if git -c fetch.negotiationAlgorithm=noop \
+                fetch source "refs/tags/${TAG}:refs/tags/${TAG}" "${FETCH_ARGS[@]}" 2>&1 | \
+             tee fetch.log | awk '
+               /^remote:/ { printf "\033[0;35m%s\033[0m\n", $0; next }
+               /Receiving objects|Resolving deltas|Compressing|Counting/ { printf "\033[0;36m  → %s\033[0m\n", $0; next }
+               /fatal:|error:/ { printf "\033[0;31m%s\033[0m\n", $0; next }
+               { print }
+             '; then
+            FETCH_END=$(date +%s)
+            FETCH_DUR=$((FETCH_END - FETCH_START))
+            log_ok "Fetch selesai dalam ${FETCH_DUR} detik."
+          else
+            log_err "Fetch GAGAL. Periksa apakah tag '${TAG}' ada di sumber."
+            echo ""
+            log_info "Menampilkan 20 baris terakhir log fetch untuk diagnosis:"
+            tail -n 20 fetch.log || true
+            exit 1
+          fi
+
+          # Info ukuran repo
+          REPO_SIZE=$(du -sh . | awk '{print $1}')
+          log_info "Ukuran repo setelah fetch: ${C_BOLD}${REPO_SIZE}${C_RESET}"
+
+          # ─── STEP 3: Verifikasi tag ────────────────────────────────────
+          step_banner 3 4 "Verifikasi objek tag"
+          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            COMMIT_SHA=$(git rev-parse "${TAG}^{commit}" 2>/dev/null || echo "N/A")
+            TAG_TYPE=$(git cat-file -t "${TAG}")
+            log_ok "Tag ditemukan."
+            line "Tag type"   "${TAG_TYPE}"
+            line "Commit SHA" "${COMMIT_SHA}"
+          else
+            log_err "Tag '${TAG}' tidak ditemukan di repo lokal. Batalkan."
+            exit 1
+          fi
+
+          # ─── STEP 4: Push ke repositori tujuan ─────────────────────────
+          step_banner 4 4 "Push tag ke repositori GitHub tujuan"
+          log_info "Target: ${REPO_NAME}"
+          log_info "Ref   : refs/tags/${TAG}"
+
+          if [ "${DEPTH}" -gt 0 ]; then
+            log_warn "Anda memakai mode SHALLOW. Push bisa ditolak GitHub (shallow update not allowed)."
+          fi
+
+          PUSH_START=$(date +%s)
+          if git push "$DESTINATION_URL" "refs/tags/${TAG}:refs/tags/${TAG}" --force 2>&1 | \
+             awk '
+               /^To / { printf "\033[0;36m%s\033[0m\n", $0; next }
+               /->/ { printf "\033[0;32m  ✓ %s\033[0m\n", $0; next }
+               /rejected|error|fatal/ { printf "\033[0;31m%s\033[0m\n", $0; next }
+               { print }
+             '; then
+            PUSH_END=$(date +%s)
+            PUSH_DUR=$((PUSH_END - PUSH_START))
+            log_ok "Push selesai dalam ${PUSH_DUR} detik."
+          else
+            log_err "Push GAGAL. Kemungkinan penyebab:"
+            log_err "  • Tag dilindungi oleh branch protection"
+            log_err "  • Token tidak punya izin 'contents: write'"
+            log_err "  • Mode shallow ditolak GitHub (coba depth=0)"
+            exit 1
+          fi
+
+          # ─── SUMMARY ───────────────────────────────────────────────────
+          echo ""
+          printf "${BG_GREEN}${C_WHITE}${C_BOLD}  ✅  MIRROR SELESAI DENGAN SUKSES  ${C_RESET}\n"
+          echo ""
+          printf "${C_GREEN}${C_BOLD}╭─ Ringkasan ───────────────────────────────────────────────╮${C_RESET}\n"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Tag"            "${TAG}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Commit"         "${COMMIT_SHA}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Ukuran repo"    "${REPO_SIZE}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Waktu fetch"    "${FETCH_DUR}s"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Waktu push"     "${PUSH_DUR}s"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Total"          "$((FETCH_DUR + PUSH_DUR))s"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Destination"    "${REPO_NAME}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Tag URL"        "${RUN_URL%/runs/*}/../releases/tag/${TAG}"
+          printf "${C_GREEN}╰───────────────────────────────────────────────────────────╯${C_RESET}\n"
+          echo ""
+          log_ok "Semua selesai. Selamat berkarya! 🎉"
