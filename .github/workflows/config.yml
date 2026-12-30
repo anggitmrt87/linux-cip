@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: 🚀 Mirror Linux CIP Tag
+      - name: 🚀 Mirror Linux CIP Tag → Branch
         env:
           SOURCE_URL: https://kernel.googlesource.com/pub/scm/linux/kernel/git/cip/linux-cip
           TAG: ${{ inputs.tag }}
@@ -45,7 +45,6 @@ jobs:
           C_WHITE='\033[1;37m'
           BG_BLUE='\033[44m'
           BG_GREEN='\033[42m'
-          BG_RED='\033[41m'
 
           # ─── Helper ────────────────────────────────────────────────────
           ts()      { date -u '+%Y-%m-%d %H:%M:%S UTC'; }
@@ -83,7 +82,7 @@ jobs:
            ║   ███████╗██║██║ ╚████║╚██████╔╝██╔╝ ██╗   ╚██████╗██║██║     
            ║   ╚══════╝╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝    ╚═════╝╚═╝╚═╝     
            ║                                                           ║
-           ║        ░  M I R R O R   T A G   M I R R O R  ░             ║
+           ║      ░  T A G  ➜  B R A N C H  M I R R O R  ░             ║
            ║                                                           ║
            ╚═══════════════════════════════════════════════════════════╝
           EOF
@@ -91,11 +90,12 @@ jobs:
 
           # ─── Ringkasan konfigurasi ─────────────────────────────────────
           printf "${C_BOLD}${C_CYAN}╭─ Konfigurasi ─────────────────────────────────────────────╮${C_RESET}\n"
-          line "Tag"          "${TAG}"
-          line "Depth"        "${DEPTH} (0 = full history)"
-          line "Source"       "${SOURCE_URL}"
-          line "Destination"  "${REPO_NAME}"
-          line "Run URL"      "${RUN_URL}"
+          line "Tag (sumber)"  "${TAG}"
+          line "Branch (tujuan)" "${TAG}  (refs/heads/${TAG})"
+          line "Depth"         "${DEPTH} (0 = full history)"
+          line "Source"        "${SOURCE_URL}"
+          line "Destination"   "${REPO_NAME}"
+          line "Run URL"       "${RUN_URL}"
           printf "${C_BOLD}${C_CYAN}╰───────────────────────────────────────────────────────────╯${C_RESET}\n"
 
           # ─── STEP 1: Init bare repo ────────────────────────────────────
@@ -120,7 +120,6 @@ jobs:
           log_info "Menghubungi sumber ..."
           FETCH_START=$(date +%s)
 
-          # Jalankan fetch, log progress ke file, tampilkan tail berkala
           if git -c fetch.negotiationAlgorithm=noop \
                 fetch source "refs/tags/${TAG}:refs/tags/${TAG}" "${FETCH_ARGS[@]}" 2>&1 | \
              tee fetch.log | awk '
@@ -140,12 +139,11 @@ jobs:
             exit 1
           fi
 
-          # Info ukuran repo
           REPO_SIZE=$(du -sh . | awk '{print $1}')
           log_info "Ukuran repo setelah fetch: ${C_BOLD}${REPO_SIZE}${C_RESET}"
 
-          # ─── STEP 3: Verifikasi tag ────────────────────────────────────
-          step_banner 3 4 "Verifikasi objek tag"
+          # ─── STEP 3: Verifikasi tag & siapkan branch lokal ─────────────
+          step_banner 3 4 "Verifikasi tag & siapkan branch tujuan"
           if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
             COMMIT_SHA=$(git rev-parse "${TAG}^{commit}" 2>/dev/null || echo "N/A")
             TAG_TYPE=$(git cat-file -t "${TAG}")
@@ -157,20 +155,28 @@ jobs:
             exit 1
           fi
 
-          # ─── STEP 4: Push ke repositori tujuan ─────────────────────────
-          step_banner 4 4 "Push tag ke repositori GitHub tujuan"
-          log_info "Target: ${REPO_NAME}"
-          log_info "Ref   : refs/tags/${TAG}"
+          # Buat branch lokal dari tag (bare repo → update-ref langsung)
+          log_info "Membuat branch lokal '${TAG}' dari tag ..."
+          git update-ref "refs/heads/${TAG}" "${COMMIT_SHA}"
+          log_ok "Branch lokal refs/heads/${TAG} siap → ${COMMIT_SHA}"
+
+          # ─── STEP 4: Push branch ke repositori tujuan ──────────────────
+          step_banner 4 4 "Push branch ke repositori GitHub tujuan"
+          log_info "Target    : ${REPO_NAME}"
+          log_info "Ref lokal : refs/heads/${TAG}"
+          log_info "Ref remote: refs/heads/${TAG}"
 
           if [ "${DEPTH}" -gt 0 ]; then
-            log_warn "Anda memakai mode SHALLOW. Push bisa ditolak GitHub (shallow update not allowed)."
+            log_warn "Mode SHALLOW aktif. Push bisa ditolak GitHub (shallow update not allowed)."
+            log_warn "Jika gagal, jalankan ulang dengan depth=0."
           fi
 
           PUSH_START=$(date +%s)
-          if git push "$DESTINATION_URL" "refs/tags/${TAG}:refs/tags/${TAG}" --force 2>&1 | \
+          if git push "$DESTINATION_URL" "refs/heads/${TAG}:refs/heads/${TAG}" --force 2>&1 | \
              awk '
                /^To / { printf "\033[0;36m%s\033[0m\n", $0; next }
                /->/ { printf "\033[0;32m  ✓ %s\033[0m\n", $0; next }
+               /\[new branch\]/ { printf "\033[0;32m  ✚ %s\033[0m\n", $0; next }
                /rejected|error|fatal/ { printf "\033[0;31m%s\033[0m\n", $0; next }
                { print }
              '; then
@@ -179,7 +185,7 @@ jobs:
             log_ok "Push selesai dalam ${PUSH_DUR} detik."
           else
             log_err "Push GAGAL. Kemungkinan penyebab:"
-            log_err "  • Tag dilindungi oleh branch protection"
+            log_err "  • Branch dilindungi (branch protection)"
             log_err "  • Token tidak punya izin 'contents: write'"
             log_err "  • Mode shallow ditolak GitHub (coba depth=0)"
             exit 1
@@ -190,14 +196,14 @@ jobs:
           printf "${BG_GREEN}${C_WHITE}${C_BOLD}  ✅  MIRROR SELESAI DENGAN SUKSES  ${C_RESET}\n"
           echo ""
           printf "${C_GREEN}${C_BOLD}╭─ Ringkasan ───────────────────────────────────────────────╮${C_RESET}\n"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Tag"            "${TAG}"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Commit"         "${COMMIT_SHA}"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Ukuran repo"    "${REPO_SIZE}"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Waktu fetch"    "${FETCH_DUR}s"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Waktu push"     "${PUSH_DUR}s"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Total"          "$((FETCH_DUR + PUSH_DUR))s"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Destination"    "${REPO_NAME}"
-          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Tag URL"        "${RUN_URL%/runs/*}/../releases/tag/${TAG}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Tag (sumber)"   "${TAG}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Branch (tujuan)" "${TAG}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Commit"        "${COMMIT_SHA}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Ukuran repo"   "${REPO_SIZE}"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Waktu fetch"   "${FETCH_DUR}s"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Waktu push"    "${PUSH_DUR}s"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Total"         "$((FETCH_DUR + PUSH_DUR))s"
+          printf "${C_GREEN}│${C_RESET} %-14s ${C_WHITE}%s${C_RESET}\n" "Branch URL"    "https://github.com/${REPO_NAME}/tree/${TAG}"
           printf "${C_GREEN}╰───────────────────────────────────────────────────────────╯${C_RESET}\n"
           echo ""
           log_ok "Semua selesai. Selamat berkarya! 🎉"
